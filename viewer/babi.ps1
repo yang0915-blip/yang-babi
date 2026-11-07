@@ -7,7 +7,7 @@ $TOP = 12
 $win = New-Object Windows.Window
 $win.WindowStyle = 'None'
 $win.AllowsTransparency = $true
-$win.Background = [Windows.Media.Brushes]::Transparent
+$win.Background = (New-Object Windows.Media.BrushConverter).ConvertFrom('#01000000')
 $win.Topmost = $true
 $win.ShowInTaskbar = $false
 $win.ResizeMode = 'NoResize'
@@ -89,14 +89,21 @@ function Load-State {
   }
 }
 
-$win.Add_MouseLeftButtonDown({ $win.DragMove() })
+$win.Add_MouseLeftButtonDown({
+  if ($_.ClickCount -ge 2) { $win.Close(); return }
+  $win.DragMove()
+})
+$win.Add_MouseRightButtonUp({
+  $menu.PlacementTarget = $win
+  $menu.IsOpen = $true
+  $_.Handled = $true
+})
 
 $menu = New-Object Windows.Controls.ContextMenu
 $close = New-Object Windows.Controls.MenuItem
 $close.Header = '양바비 닫기'
 $close.Add_Click({ $win.Close() })
 [void]$menu.Items.Add($close)
-$win.ContextMenu = $menu
 
 $poll = New-Object Windows.Threading.DispatcherTimer
 $poll.Interval = [TimeSpan]::FromMilliseconds(500)
