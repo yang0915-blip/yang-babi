@@ -1,0 +1,6 @@
+{
+  "name": "yang-babi",
+  "version": "0.1.0",
+  "description": "양바비 픽셀아트 펫 모드 — 세션 상태에 반응하는 귀여운 닥스훈트",
+  "types": "./types/index.d.ts"
+}
