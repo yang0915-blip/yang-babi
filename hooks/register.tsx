@@ -34,7 +34,6 @@ export const register: Register = on => {
     await $.command.register({ name: 'yang-babi', description: '양바비 펫 창 열기' })
     await $.command.register({ name: 'yang-babi-sound', description: '양바비 알림음 켜기/끄기' })
     await $.command.register({ name: 'yang-babi-window', description: '바탕화면에 양바비 띄우기 (Windows)' })
-    void $.ui.open({ id: PANE, title: TITLE })
     await update($, petState, () => 'working' as PetState)
     await setPet($, 'idle')
     return next(e)
