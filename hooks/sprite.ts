@@ -189,8 +189,15 @@ const bench = (g: Grid) => {
     }
 }
 
-const toRects = (g: Grid): string => {
-  let s = ''
+type Run = [number, number, number, string]
+
+const runs = (p: Pose): Run[] => {
+  const g = blank()
+  drawDog(g, p)
+  outline(g)
+  bench(g)
+  nameTag(g)
+  const out: Run[] = []
   for (let y = 0; y < H; y++) {
     let x = 0
     while (x < W) {
@@ -201,21 +208,17 @@ const toRects = (g: Grid): string => {
       }
       let end = x
       while (g[y]?.[end + 1] === c) end++
-      s += `<rect x="${x}" y="${y + TOP}" width="${end - x + 1}" height="1" fill="${PAL[c]}"/>`
+      out.push([x, y, end - x + 1, PAL[c] ?? '#000'])
       x = end + 1
     }
   }
-  return s
+  return out
 }
 
-const frame = (p: Pose): string => {
-  const g = blank()
-  drawDog(g, p)
-  outline(g)
-  bench(g)
-  nameTag(g)
-  return toRects(g)
-}
+const frame = (p: Pose): string =>
+  runs(p)
+    .map(([x, y, w, fill]) => `<rect x="${x}" y="${y + TOP}" width="${w}" height="1" fill="${fill}"/>`)
+    .join('')
 
 const BASE: Pose = { tail: 'rest', paw: 'rest', tongue: true, blink: false, laptop: false, spark: 0 }
 
@@ -252,34 +255,34 @@ const bubble = (text: string): string =>
   `<rect x="22.3" y="8.8" width="2.4" height="1" fill="#fff"/>` +
   `<text x="24" y="7" text-anchor="middle" font-size="5" font-weight="700" font-family="'Malgun Gothic','Apple SD Gothic Neo',sans-serif" fill="${PAL.K}">${text}</text></g>`
 
-const runs = (p: Pose): [number, number, number, string][] => {
-  const g = blank()
-  drawDog(g, p)
-  outline(g)
-  bench(g)
-  nameTag(g)
-  const out: [number, number, number, string][] = []
-  for (let y = 0; y < H; y++) {
-    let x = 0
-    while (x < W) {
-      const c = g[y]?.[x]
-      if (!c) {
-        x++
-        continue
-      }
-      let end = x
-      while (g[y]?.[end + 1] === c) end++
-      out.push([x, y, end - x + 1, PAL[c] ?? '#000'])
-      x = end + 1
-    }
-  }
-  return out
+const stateFrames = (state: PetState) => {
+  const [a, b, dur, split] = POSES[state]
+  return { frames: [runs(a), runs(b)], dur, split, bubble: BUBBLE[state] ?? '' }
 }
 
-export const petFrames = (state: PetState) => {
-  const [a, b, dur, split] = POSES[state]
-  return { w: W, h: H, frames: [runs(a), runs(b)], dur, split, bubble: BUBBLE[state] ?? '', tag: TAG }
-}
+/** 바탕화면 창(viewer/babi.ps1)이 읽는 그림 데이터: 네 가지 상태 전부와 메뉴 글자. */
+export const allFrames = () => ({
+  w: W,
+  h: H,
+  top: TOP,
+  tag: TAG,
+  states: {
+    idle: stateFrames('idle'),
+    working: stateFrames('working'),
+    waiting: stateFrames('waiting'),
+    done: stateFrames('done'),
+  },
+  labels: {
+    title: '양바비',
+    sizePrefix: '크기: ',
+    sizes: ['작게', '보통', '크게', '아주 크게'],
+    wheel: '(마우스 휠로 세밀하게 조절)',
+    topmost: '항상 위에 표시',
+    reset: '위치 초기화',
+    shortcut: '바탕화면 아이콘 만들기',
+    close: '양바비 닫기',
+  },
+})
 
 export const petSvg = (state: PetState): string => {
   const [a, b, dur, split] = POSES[state]

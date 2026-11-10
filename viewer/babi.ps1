@@ -1,34 +1,143 @@
-﻿Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+﻿# Yang Babi desktop window (Windows).
+# ASCII only on purpose: Windows PowerShell 5.1 misreads UTF-8 files without a BOM,
+# so every visible label comes from frames.json (read explicitly as UTF-8).
+#
+# Lives in  %USERPROFILE%\yang-babi\  next to:
+#   frames.json      sprites for every state + menu labels (written by the plugin)
+#   sessions\*.json  one { state, at } file per Claude session (written by the plugin)
+#   config.json      size, position, always-on-top (written here)
+#   babi.ico         icon generated from the idle sprite (written here)
+param([switch]$Install)
 
-$stateFile = Join-Path $PSScriptRoot 'state.json'
-$S = 5
-$TOP = 12
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Drawing, System.Windows.Forms
 
+$base = $PSScriptRoot
+$framesFile = Join-Path $base 'frames.json'
+$sessDir = Join-Path $base 'sessions'
+$cfgFile = Join-Path $base 'config.json'
+$icoFile = Join-Path $base 'babi.ico'
+$errLog = Join-Path $base 'error.log'
+
+trap {
+  try { Add-Content -Path $errLog -Value ("[{0}] {1} {2}" -f (Get-Date), $_, $_.InvocationInfo.PositionMessage) -Encoding UTF8 } catch {}
+  continue
+}
+
+function Read-Json([string]$path) {
+  try { return ([IO.File]::ReadAllText($path, [Text.Encoding]::UTF8) | ConvertFrom-Json) } catch { return $null }
+}
+
+# ---------- icon + desktop shortcut ----------
+
+function Make-Icon($d) {
+  $st = $d.states.idle
+  if (-not $st) { return $false }
+  $size = 256
+  $s = 5
+  $offX = [int](($size - [int]$d.w * $s) / 2)
+  $offY = [int](($size - [int]$d.h * $s) / 2)
+  $bmp = New-Object Drawing.Bitmap($size, $size, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
+  $g = [Drawing.Graphics]::FromImage($bmp)
+  $g.Clear([Drawing.Color]::Transparent)
+  foreach ($r in $st.frames[0]) {
+    $brush = New-Object Drawing.SolidBrush([Drawing.ColorTranslator]::FromHtml([string]$r[3]))
+    $g.FillRectangle($brush, $offX + [int]$r[0] * $s, $offY + [int]$r[1] * $s, [int]$r[2] * $s, $s)
+    $brush.Dispose()
+  }
+  $g.Dispose()
+  $ms = New-Object IO.MemoryStream
+  $bmp.Save($ms, [Drawing.Imaging.ImageFormat]::Png)
+  $bmp.Dispose()
+  $png = $ms.ToArray()
+  $ms.Dispose()
+  $fs = [IO.File]::Create($icoFile)
+  $bw = New-Object IO.BinaryWriter($fs)
+  $bw.Write([uint16]0); $bw.Write([uint16]1); $bw.Write([uint16]1)
+  $bw.Write([byte]0); $bw.Write([byte]0); $bw.Write([byte]0); $bw.Write([byte]0)
+  $bw.Write([uint16]1); $bw.Write([uint16]32)
+  $bw.Write([uint32]$png.Length); $bw.Write([uint32]22)
+  $bw.Write($png)
+  $bw.Dispose()
+  $fs.Dispose()
+  return $true
+}
+
+function Install-Shortcut($d) {
+  $name = 'Yang Babi'
+  if ($d -and $d.labels -and $d.labels.title) { $name = [string]$d.labels.title }
+  $desktop = [Environment]::GetFolderPath('Desktop')
+  $lnk = Join-Path $desktop ($name + '.lnk')
+  if (Test-Path $lnk) { Remove-Item $lnk -Force }
+  $ws = New-Object -ComObject WScript.Shell
+  $sc = $ws.CreateShortcut($lnk)
+  $sc.TargetPath = Join-Path $env:WINDIR 'System32\conhost.exe'
+  $sc.Arguments = '--headless powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File "' + (Join-Path $base 'babi.ps1') + '"'
+  $sc.WorkingDirectory = $base
+  if (Test-Path $icoFile) { $sc.IconLocation = $icoFile + ',0' }
+  $sc.Save()
+}
+
+if ($Install) {
+  $d = Read-Json $framesFile
+  if ($d) { [void](Make-Icon $d) }
+  Install-Shortcut $d
+  exit
+}
+
+# ---------- single instance ----------
+
+$createdNew = $false
+$mutex = New-Object Threading.Mutex($true, 'Local\YangBabiWindow', [ref]$createdNew)
+if (-not $createdNew) { exit }
+
+# ---------- settings ----------
+
+$MIN_S = 2
+$MAX_S = 12
+$script:S = 5
+$script:topmost = $true
+$script:savedLeft = $null
+$script:savedTop = $null
+$cfg = Read-Json $cfgFile
+if ($cfg) {
+  if ($cfg.scale -ge $MIN_S -and $cfg.scale -le $MAX_S) { $script:S = [int]$cfg.scale }
+  if ($cfg.topmost -is [bool]) { $script:topmost = $cfg.topmost }
+  if ($null -ne $cfg.left -and $null -ne $cfg.top) { $script:savedLeft = [double]$cfg.left; $script:savedTop = [double]$cfg.top }
+}
+
+function Save-Config {
+  try {
+    $o = @{ scale = $script:S; topmost = $script:topmost; left = $win.Left; top = $win.Top }
+    [IO.File]::WriteAllText($cfgFile, ($o | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
+  } catch {}
+}
+
+# ---------- window ----------
+
+$conv = New-Object Windows.Media.BrushConverter
 $win = New-Object Windows.Window
 $win.WindowStyle = 'None'
 $win.AllowsTransparency = $true
-$win.Background = (New-Object Windows.Media.BrushConverter).ConvertFrom('#01000000')
-$win.Topmost = $true
+$win.Background = $conv.ConvertFrom('#01000000')
+$win.Topmost = $script:topmost
 $win.ShowInTaskbar = $false
 $win.ResizeMode = 'NoResize'
-$win.Title = '양바비'
+$win.Title = 'Yang Babi'
+$win.Width = 48 * $script:S
+$win.Height = 52 * $script:S
 
 $root = New-Object Windows.Controls.Canvas
 $win.Content = $root
-
 $layers = @((New-Object Windows.Controls.Canvas), (New-Object Windows.Controls.Canvas))
 $layers | ForEach-Object { [void]$root.Children.Add($_) }
 
 $bubble = New-Object Windows.Controls.Border
 $bubble.Background = [Windows.Media.Brushes]::White
-$bubble.BorderBrush = (New-Object Windows.Media.BrushConverter).ConvertFrom('#2a1709')
-$bubble.BorderThickness = 3
-$bubble.CornerRadius = 10
-$bubble.Padding = '12,4,12,6'
+$bubble.BorderBrush = $conv.ConvertFrom('#2a1709')
+$bubble.Visibility = 'Collapsed'
 $bubbleText = New-Object Windows.Controls.TextBlock
 $bubbleText.FontFamily = 'Malgun Gothic'
 $bubbleText.FontWeight = 'Bold'
-$bubbleText.FontSize = 22
 $bubbleText.Foreground = $bubble.BorderBrush
 $bubble.Child = $bubbleText
 [void]$root.Children.Add($bubble)
@@ -36,30 +145,71 @@ $bubble.Child = $bubbleText
 $tagText = New-Object Windows.Controls.TextBlock
 $tagText.FontFamily = 'Malgun Gothic'
 $tagText.FontWeight = 'Bold'
-$tagText.Foreground = (New-Object Windows.Media.BrushConverter).ConvertFrom('#5e3416')
+$tagText.Foreground = $conv.ConvertFrom('#5e3416')
 [void]$root.Children.Add($tagText)
 
-$conv = New-Object Windows.Media.BrushConverter
 $brushes = @{}
+$script:data = $null
+$script:framesStamp = [datetime]::MinValue
+$script:shown = ''
+$script:lastState = 'idle'
 $script:dur = 1.0
 $script:split = 0.5
-$script:lastWrite = [datetime]::MinValue
 $clock = [Diagnostics.Stopwatch]::StartNew()
 
-function Load-State {
-  if (-not (Test-Path $stateFile)) { return }
-  $mt = (Get-Item $stateFile).LastWriteTimeUtc
-  if ($mt -eq $script:lastWrite) { return }
-  try { $d = [IO.File]::ReadAllText($stateFile, [Text.Encoding]::UTF8) | ConvertFrom-Json } catch { return }
-  $script:lastWrite = $mt
-  $win.Width = $d.w * $S
-  $win.Height = ($d.h + $TOP) * $S
-  $script:dur = [double]$d.dur
-  $script:split = [double]$d.split
+function Load-Frames {
+  if (-not (Test-Path $framesFile)) { return }
+  $mt = (Get-Item $framesFile).LastWriteTimeUtc
+  if ($mt -eq $script:framesStamp) { return }
+  $d = Read-Json $framesFile
+  if (-not $d -or -not $d.states) { return }
+  $script:data = $d
+  $script:framesStamp = $mt
+  $script:shown = ''
+  if ($d.labels -and $d.labels.title) { $win.Title = [string]$d.labels.title }
+  # keep the icon in step with the sprite
+  try {
+    if (-not (Test-Path $icoFile) -or (Get-Item $icoFile).LastWriteTimeUtc -lt $mt) { [void](Make-Icon $d) }
+  } catch {}
+}
+
+# Which state to show: every session writes its own file; the most urgent one wins.
+# Stale files fall back to idle so a closed or crashed session cannot pin the pet.
+function Get-State {
+  if (-not (Test-Path $sessDir)) { return 'idle' }
+  $now = [double][DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  $rank = @{ idle = 0; done = 1; working = 2; waiting = 3 }
+  $best = 'idle'
+  foreach ($f in Get-ChildItem -Path $sessDir -Filter *.json -File -ErrorAction SilentlyContinue) {
+    $s = Read-Json $f.FullName
+    if (-not $s) { return $script:lastState }   # caught mid-write: keep what is shown
+    $st = [string]$s.state
+    $age = $now - [double]$s.at
+    if ($st -eq 'ended' -or $age -gt 43200000) { Remove-Item $f.FullName -Force -ErrorAction SilentlyContinue; continue }
+    if ($st -eq 'done' -and $age -gt 60000) { $st = 'idle' }
+    if ($st -eq 'working' -and $age -gt 900000) { $st = 'idle' }
+    if ($st -eq 'waiting' -and $age -gt 7200000) { $st = 'idle' }
+    if ($rank.ContainsKey($st) -and $rank[$st] -gt $rank[$best]) { $best = $st }
+  }
+  return $best
+}
+
+function Render([string]$state) {
+  $d = $script:data
+  if (-not $d) { return }
+  $st = $d.states.$state
+  if (-not $st) { return }
+  $S = $script:S
+  $k = $S / 5.0
+  $top = [int]$d.top
+  $win.Width = [int]$d.w * $S
+  $win.Height = ([int]$d.h + $top) * $S
+  $script:dur = [double]$st.dur
+  $script:split = [double]$st.split
   for ($i = 0; $i -lt 2; $i++) {
     $layer = $layers[$i]
     $layer.Children.Clear()
-    foreach ($r in $d.frames[$i]) {
+    foreach ($r in $st.frames[$i]) {
       $c = [string]$r[3]
       if (-not $brushes.ContainsKey($c)) { $b = $conv.ConvertFrom($c); $b.Freeze(); $brushes[$c] = $b }
       $rect = New-Object Windows.Shapes.Rectangle
@@ -67,31 +217,151 @@ function Load-State {
       $rect.Height = $S
       $rect.Fill = $brushes[$c]
       [Windows.Controls.Canvas]::SetLeft($rect, [int]$r[0] * $S)
-      [Windows.Controls.Canvas]::SetTop($rect, ([int]$r[1] + $TOP) * $S)
+      [Windows.Controls.Canvas]::SetTop($rect, ([int]$r[1] + $top) * $S)
       [void]$layer.Children.Add($rect)
     }
   }
+  $inf = [Windows.Size]::new([double]::PositiveInfinity, [double]::PositiveInfinity)
   if ($d.tag) {
-    $tagText.Text = $d.tag.text
+    $tagText.Text = [string]$d.tag.text
     $tagText.FontSize = [double]$d.tag.size * $S * 0.95
-    $tagText.Measure([Windows.Size]::new([double]::PositiveInfinity, [double]::PositiveInfinity))
+    $tagText.Measure($inf)
     [Windows.Controls.Canvas]::SetLeft($tagText, [double]$d.tag.cx * $S - $tagText.DesiredSize.Width / 2)
-    [Windows.Controls.Canvas]::SetTop($tagText, ([double]$d.tag.base + $TOP) * $S - $tagText.DesiredSize.Height * 0.85)
+    [Windows.Controls.Canvas]::SetTop($tagText, ([double]$d.tag.base + $top) * $S - $tagText.DesiredSize.Height * 0.85)
   }
-  if ($d.bubble) {
-    $bubbleText.Text = $d.bubble
+  $bubble.BorderThickness = New-Object Windows.Thickness([Math]::Max(1, 3 * $k))
+  $bubble.CornerRadius = New-Object Windows.CornerRadius(10 * $k)
+  $bubble.Padding = New-Object Windows.Thickness((12 * $k), (4 * $k), (12 * $k), (6 * $k))
+  $bubbleText.FontSize = [Math]::Max(8, 22 * $k)
+  if ($st.bubble) {
+    $bubbleText.Text = [string]$st.bubble
     $bubble.Visibility = 'Visible'
-    $bubble.Measure([Windows.Size]::new([double]::PositiveInfinity, [double]::PositiveInfinity))
+    $bubble.Measure($inf)
     [Windows.Controls.Canvas]::SetLeft($bubble, ($win.Width - $bubble.DesiredSize.Width) / 2)
-    [Windows.Controls.Canvas]::SetTop($bubble, 6)
+    [Windows.Controls.Canvas]::SetTop($bubble, 6 * $k)
   } else {
     $bubble.Visibility = 'Collapsed'
   }
 }
 
+function Update-View {
+  Load-Frames
+  $state = Get-State
+  $script:lastState = $state
+  $key = '{0}|{1}|{2}' -f $state, $script:S, $script:framesStamp.Ticks
+  if ($key -eq $script:shown) { return }
+  Render $state
+  $script:shown = $key
+}
+
+# ---------- size, position ----------
+
+function Test-OnScreen([double]$left, [double]$top) {
+  $m = 1.0
+  $src = [Windows.PresentationSource]::FromVisual($win)
+  if ($src) { $m = $src.CompositionTarget.TransformToDevice.M11 }
+  $cx = [int](($left + $win.Width / 2) * $m)
+  $cy = [int](($top + $win.Height / 2) * $m)
+  foreach ($sc in [System.Windows.Forms.Screen]::AllScreens) {
+    if ($sc.Bounds.Contains($cx, $cy)) { return $true }
+  }
+  return $false
+}
+
+function Move-Default {
+  $wa = [Windows.SystemParameters]::WorkArea
+  $win.Left = $wa.Right - $win.Width - 20
+  $win.Top = $wa.Bottom - $win.Height - 10
+}
+
+# Resize around the bottom-right corner so the pet stays put.
+function Set-Scale([int]$n) {
+  $n = [Math]::Max($MIN_S, [Math]::Min($MAX_S, $n))
+  if ($n -eq $script:S) { return }
+  $right = $win.Left + $win.Width
+  $bottom = $win.Top + $win.Height
+  $script:S = $n
+  $win.Width = 48 * $n
+  $win.Height = 52 * $n
+  Update-View
+  $win.Left = $right - $win.Width
+  $win.Top = $bottom - $win.Height
+  if (-not (Test-OnScreen $win.Left $win.Top)) { Move-Default }
+  Save-Config
+}
+
+# ---------- menu ----------
+
+$L = @{
+  sizePrefix = 'Size: '; sizes = @('Small', 'Medium', 'Large', 'Extra large')
+  wheel = '(mouse wheel for fine steps)'; topmost = 'Always on top'
+  reset = 'Reset position'; shortcut = 'Create desktop icon'; close = 'Close'
+}
+$first = Read-Json $framesFile
+if ($first -and $first.labels) {
+  foreach ($key in @('sizePrefix', 'wheel', 'topmost', 'reset', 'shortcut', 'close')) {
+    if ($first.labels.$key) { $L[$key] = [string]$first.labels.$key }
+  }
+  if ($first.labels.sizes -and @($first.labels.sizes).Count -eq 4) { $L.sizes = @($first.labels.sizes) }
+}
+
+$menu = New-Object Windows.Controls.ContextMenu
+$sizeSteps = @(3, 5, 8, 11)
+for ($i = 0; $i -lt 4; $i++) {
+  $mi = New-Object Windows.Controls.MenuItem
+  $mi.Header = $L.sizePrefix + [string]$L.sizes[$i]
+  $mi.Tag = $sizeSteps[$i]
+  $mi.Add_Click({ Set-Scale ([int]$this.Tag) })
+  [void]$menu.Items.Add($mi)
+}
+$hint = New-Object Windows.Controls.MenuItem
+$hint.Header = $L.wheel
+$hint.IsEnabled = $false
+[void]$menu.Items.Add($hint)
+[void]$menu.Items.Add((New-Object Windows.Controls.Separator))
+
+$miTop = New-Object Windows.Controls.MenuItem
+$miTop.Header = $L.topmost
+$miTop.IsCheckable = $true
+$miTop.IsChecked = $script:topmost
+$miTop.Add_Click({
+  $script:topmost = [bool]$this.IsChecked
+  $win.Topmost = $script:topmost
+  Save-Config
+})
+[void]$menu.Items.Add($miTop)
+
+$miReset = New-Object Windows.Controls.MenuItem
+$miReset.Header = $L.reset
+$miReset.Add_Click({ Move-Default; Save-Config })
+[void]$menu.Items.Add($miReset)
+
+$miIcon = New-Object Windows.Controls.MenuItem
+$miIcon.Header = $L.shortcut
+$miIcon.Add_Click({
+  try {
+    if ($script:data) { [void](Make-Icon $script:data) }
+    Install-Shortcut $script:data
+  } catch {}
+})
+[void]$menu.Items.Add($miIcon)
+[void]$menu.Items.Add((New-Object Windows.Controls.Separator))
+
+$miClose = New-Object Windows.Controls.MenuItem
+$miClose.Header = $L.close
+$miClose.Add_Click({ $win.Close() })
+[void]$menu.Items.Add($miClose)
+
+# ---------- input ----------
+
+# Drag to move. Closing is menu-only: a double-click used to close it by accident.
 $win.Add_MouseLeftButtonDown({
-  if ($_.ClickCount -ge 2) { $win.Close(); return }
-  $win.DragMove()
+  try { $win.DragMove() } catch {}
+  Save-Config
+})
+$win.Add_MouseWheel({
+  if ($_.Delta -gt 0) { Set-Scale ($script:S + 1) } else { Set-Scale ($script:S - 1) }
+  $_.Handled = $true
 })
 $win.Add_MouseRightButtonUp({
   $menu.PlacementTarget = $win
@@ -99,15 +369,11 @@ $win.Add_MouseRightButtonUp({
   $_.Handled = $true
 })
 
-$menu = New-Object Windows.Controls.ContextMenu
-$close = New-Object Windows.Controls.MenuItem
-$close.Header = '양바비 닫기'
-$close.Add_Click({ $win.Close() })
-[void]$menu.Items.Add($close)
+# ---------- timers ----------
 
 $poll = New-Object Windows.Threading.DispatcherTimer
 $poll.Interval = [TimeSpan]::FromMilliseconds(500)
-$poll.Add_Tick({ Load-State })
+$poll.Add_Tick({ Update-View })
 
 $anim = New-Object Windows.Threading.DispatcherTimer
 $anim.Interval = [TimeSpan]::FromMilliseconds(50)
@@ -119,13 +385,15 @@ $anim.Add_Tick({
 })
 
 $win.Add_Loaded({
-  $wa = [Windows.SystemParameters]::WorkArea
-  $win.Left = $wa.Right - $win.Width - 20
-  $win.Top = $wa.Bottom - $win.Height - 10
+  if ($null -ne $script:savedLeft -and (Test-OnScreen $script:savedLeft $script:savedTop)) {
+    $win.Left = $script:savedLeft
+    $win.Top = $script:savedTop
+  } else {
+    Move-Default
+  }
 })
 
-Load-State
-if ([double]::IsNaN($win.Width)) { $win.Width = 240; $win.Height = 260 }
+Update-View
 $poll.Start()
 $anim.Start()
 [void]$win.ShowDialog()
