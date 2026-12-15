@@ -280,6 +280,10 @@ export const allFrames = () => ({
     topmost: '항상 위에 표시',
     reset: '위치 초기화',
     shortcut: '바탕화면 아이콘 만들기',
+    brief: '오늘 브리핑 보기',
+    briefClose: '클릭하면 닫혀요',
+    names: '협력사 명단 고치기',
+    folders: '브리핑 폴더 정하기',
     close: '양바비 닫기',
   },
 })

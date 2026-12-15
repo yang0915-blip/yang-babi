@@ -5,6 +5,8 @@
 # Lives in  %USERPROFILE%\yang-babi\  next to:
 #   frames.json      sprites for every state + menu labels (written by the plugin)
 #   sessions\*.json  one { state, at } file per Claude session (written by the plugin)
+#   briefing.json    today's to-do list (written by the plugin)
+#   names.txt, folders.txt  personal lists, edited in Notepad
 #   config.json      size, position, always-on-top (written here)
 #   babi.ico         icon generated from the idle sprite (written here)
 param([switch]$Install)
@@ -14,6 +16,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
 $base = $PSScriptRoot
 $framesFile = Join-Path $base 'frames.json'
 $sessDir = Join-Path $base 'sessions'
+$briefFile = Join-Path $base 'briefing.json'
 $cfgFile = Join-Path $base 'config.json'
 $icoFile = Join-Path $base 'babi.ico'
 $errLog = Join-Path $base 'error.log'
@@ -98,16 +101,18 @@ $script:S = 5
 $script:topmost = $true
 $script:savedLeft = $null
 $script:savedTop = $null
+$script:briefSeen = 0.0
 $cfg = Read-Json $cfgFile
 if ($cfg) {
   if ($cfg.scale -ge $MIN_S -and $cfg.scale -le $MAX_S) { $script:S = [int]$cfg.scale }
   if ($cfg.topmost -is [bool]) { $script:topmost = $cfg.topmost }
+  if ($cfg.briefSeen) { $script:briefSeen = [double]$cfg.briefSeen }
   if ($null -ne $cfg.left -and $null -ne $cfg.top) { $script:savedLeft = [double]$cfg.left; $script:savedTop = [double]$cfg.top }
 }
 
 function Save-Config {
   try {
-    $o = @{ scale = $script:S; topmost = $script:topmost; left = $win.Left; top = $win.Top }
+    $o = @{ scale = $script:S; topmost = $script:topmost; left = $win.Left; top = $win.Top; briefSeen = $script:briefSeen }
     [IO.File]::WriteAllText($cfgFile, ($o | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
   } catch {}
 }
@@ -153,6 +158,7 @@ $script:data = $null
 $script:framesStamp = [datetime]::MinValue
 $script:shown = ''
 $script:lastState = 'idle'
+$script:say = ''
 $script:dur = 1.0
 $script:split = 0.5
 $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -180,6 +186,7 @@ function Get-State {
   $now = [double][DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
   $rank = @{ idle = 0; done = 1; working = 2; waiting = 3 }
   $best = 'idle'
+  $said = ''
   foreach ($f in Get-ChildItem -Path $sessDir -Filter *.json -File -ErrorAction SilentlyContinue) {
     $s = Read-Json $f.FullName
     if (-not $s) { return $script:lastState }   # caught mid-write: keep what is shown
@@ -189,8 +196,10 @@ function Get-State {
     if ($st -eq 'done' -and $age -gt 60000) { $st = 'idle' }
     if ($st -eq 'working' -and $age -gt 900000) { $st = 'idle' }
     if ($st -eq 'waiting' -and $age -gt 7200000) { $st = 'idle' }
+    if ($st -eq 'waiting' -and $s.say) { $said = [string]$s.say }
     if ($rank.ContainsKey($st) -and $rank[$st] -gt $rank[$best]) { $best = $st }
   }
+  $script:say = $said
   return $best
 }
 
@@ -235,6 +244,10 @@ function Render([string]$state) {
   $bubbleText.FontSize = [Math]::Max(8, 22 * $k)
   if ($st.bubble) {
     $bubbleText.Text = [string]$st.bubble
+    if ($state -eq 'waiting' -and $script:say) {
+      $bubbleText.Text = $script:say
+      $bubbleText.FontSize = [Math]::Max(8, 17 * $k)
+    }
     $bubble.Visibility = 'Visible'
     $bubble.Measure($inf)
     [Windows.Controls.Canvas]::SetLeft($bubble, ($win.Width - $bubble.DesiredSize.Width) / 2)
@@ -248,7 +261,7 @@ function Update-View {
   Load-Frames
   $state = Get-State
   $script:lastState = $state
-  $key = '{0}|{1}|{2}' -f $state, $script:S, $script:framesStamp.Ticks
+  $key = '{0}|{1}|{2}|{3}' -f $state, $script:S, $script:framesStamp.Ticks, $script:say
   if ($key -eq $script:shown) { return }
   Render $state
   $script:shown = $key
@@ -290,22 +303,127 @@ function Set-Scale([int]$n) {
   Save-Config
 }
 
+# ---------- morning briefing ----------
+
+$script:briefWin = $null
+$script:briefStamp = [datetime]::MinValue
+
+function Close-Brief {
+  if ($script:briefWin) { $w = $script:briefWin; $script:briefWin = $null; $w.Close() }
+}
+
+function Add-BriefLine($panel, [string]$text, [double]$size, [string]$color, [bool]$bold) {
+  $t = New-Object Windows.Controls.TextBlock
+  $t.Text = $text
+  $t.FontFamily = 'Malgun Gothic'
+  $t.FontSize = $size
+  $t.Foreground = $conv.ConvertFrom($color)
+  if ($bold) { $t.FontWeight = 'Bold' }
+  $t.TextWrapping = 'Wrap'
+  $t.Margin = New-Object Windows.Thickness(0, 0, 0, 6)
+  [void]$panel.Children.Add($t)
+}
+
+function Show-Brief {
+  $b = Read-Json $briefFile
+  if (-not $b) { return }
+  Close-Brief
+  $w = New-Object Windows.Window
+  $w.WindowStyle = 'None'
+  $w.AllowsTransparency = $true
+  $w.Background = [Windows.Media.Brushes]::Transparent
+  $w.ShowInTaskbar = $false
+  $w.ShowActivated = $false
+  $w.ResizeMode = 'NoResize'
+  $w.Topmost = $true
+  $w.Title = 'Yang Babi briefing'
+  $w.Width = 440
+  $w.SizeToContent = 'Height'
+  $card = New-Object Windows.Controls.Border
+  $card.Background = [Windows.Media.Brushes]::White
+  $card.BorderBrush = $conv.ConvertFrom('#2a1709')
+  $card.BorderThickness = New-Object Windows.Thickness(3)
+  $card.CornerRadius = New-Object Windows.CornerRadius(10)
+  $card.Padding = New-Object Windows.Thickness(16, 12, 16, 8)
+  $panel = New-Object Windows.Controls.StackPanel
+  $card.Child = $panel
+  $w.Content = $card
+  Add-BriefLine $panel ([string]$b.title) 16 '#2a1709' $true
+  $colors = @{ late = '#b3261e'; today = '#b3261e'; soon = '#2a1709'; info = '#5e3416' }
+  foreach ($line in $b.lines) {
+    $kind = [string]$line.kind
+    Add-BriefLine $panel ([string]$line.text) 13 $colors[$kind] ($kind -eq 'today')
+  }
+  $foot = @([string]$b.footer, $L.briefClose) | Where-Object { $_ }
+  Add-BriefLine $panel ($foot -join '  |  ') 11 '#5e3416' $false
+  $w.Add_MouseLeftButtonUp({ Close-Brief })
+  $script:briefWin = $w
+  $w.Show()
+  $w.UpdateLayout()
+  # above the pet, inside the screen the pet is on
+  $m = 1.0
+  $src = [Windows.PresentationSource]::FromVisual($win)
+  if ($src) { $m = $src.CompositionTarget.TransformToDevice.M11 }
+  $pt = New-Object Drawing.Point([int](($win.Left + $win.Width / 2) * $m), [int](($win.Top + $win.Height / 2) * $m))
+  $wa = [System.Windows.Forms.Screen]::FromPoint($pt).WorkingArea
+  $x = $win.Left + $win.Width - $w.Width
+  $y = $win.Top - $w.ActualHeight - 4
+  if ($y -lt $wa.Top / $m) { $y = $win.Top; $x = $win.Left - $w.Width - 4 }
+  $w.Left = [Math]::Max($wa.Left / $m, [Math]::Min($x, $wa.Right / $m - $w.Width))
+  $w.Top = [Math]::Max($wa.Top / $m, [Math]::Min($y, $wa.Bottom / $m - $w.ActualHeight))
+  $script:briefSeen = [double]$b.at
+}
+
+# A new briefing opens by itself once; after that only from the menu.
+function Update-Brief {
+  if (-not (Test-Path $briefFile)) { return }
+  $mt = (Get-Item $briefFile).LastWriteTimeUtc
+  if ($mt -eq $script:briefStamp) { return }
+  $b = Read-Json $briefFile
+  if (-not $b) { return }
+  $script:briefStamp = $mt
+  if ([double]$b.at -le $script:briefSeen) { return }
+  if ([string]$b.date -ne (Get-Date -Format 'yyyy-MM-dd')) { return }
+  Show-Brief
+  Save-Config
+}
+
+function Open-List([string]$name) {
+  $p = Join-Path $base $name
+  if (-not (Test-Path $p)) { [IO.File]::WriteAllText($p, '') }
+  Start-Process notepad.exe -ArgumentList ('"' + $p + '"')
+}
+
 # ---------- menu ----------
 
 $L = @{
   sizePrefix = 'Size: '; sizes = @('Small', 'Medium', 'Large', 'Extra large')
   wheel = '(mouse wheel for fine steps)'; topmost = 'Always on top'
   reset = 'Reset position'; shortcut = 'Create desktop icon'; close = 'Close'
+  brief = 'Show briefing'; briefClose = 'Click to close'; names = 'Edit name list'; folders = 'Edit briefing folders'
 }
 $first = Read-Json $framesFile
 if ($first -and $first.labels) {
-  foreach ($key in @('sizePrefix', 'wheel', 'topmost', 'reset', 'shortcut', 'close')) {
+  foreach ($key in @('sizePrefix', 'wheel', 'topmost', 'reset', 'shortcut', 'close', 'brief', 'briefClose', 'names', 'folders')) {
     if ($first.labels.$key) { $L[$key] = [string]$first.labels.$key }
   }
   if ($first.labels.sizes -and @($first.labels.sizes).Count -eq 4) { $L.sizes = @($first.labels.sizes) }
 }
 
 $menu = New-Object Windows.Controls.ContextMenu
+$miBrief = New-Object Windows.Controls.MenuItem
+$miBrief.Header = $L.brief
+$miBrief.Add_Click({ Show-Brief; Save-Config })
+[void]$menu.Items.Add($miBrief)
+$miNames = New-Object Windows.Controls.MenuItem
+$miNames.Header = $L.names
+$miNames.Add_Click({ Open-List 'names.txt' })
+[void]$menu.Items.Add($miNames)
+$miFolders = New-Object Windows.Controls.MenuItem
+$miFolders.Header = $L.folders
+$miFolders.Add_Click({ Open-List 'folders.txt' })
+[void]$menu.Items.Add($miFolders)
+[void]$menu.Items.Add((New-Object Windows.Controls.Separator))
 $sizeSteps = @(3, 5, 8, 11)
 for ($i = 0; $i -lt 4; $i++) {
   $mi = New-Object Windows.Controls.MenuItem
@@ -349,7 +467,7 @@ $miIcon.Add_Click({
 
 $miClose = New-Object Windows.Controls.MenuItem
 $miClose.Header = $L.close
-$miClose.Add_Click({ $win.Close() })
+$miClose.Add_Click({ Close-Brief; $win.Close() })
 [void]$menu.Items.Add($miClose)
 
 # ---------- input ----------
@@ -373,7 +491,7 @@ $win.Add_MouseRightButtonUp({
 
 $poll = New-Object Windows.Threading.DispatcherTimer
 $poll.Interval = [TimeSpan]::FromMilliseconds(500)
-$poll.Add_Tick({ Update-View })
+$poll.Add_Tick({ Update-View; Update-Brief })
 
 $anim = New-Object Windows.Threading.DispatcherTimer
 $anim.Interval = [TimeSpan]::FromMilliseconds(50)
