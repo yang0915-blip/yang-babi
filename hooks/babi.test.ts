@@ -39,7 +39,7 @@ test('보내는 도구를 가린다', async () => {
   expect(parseList('\uFEFF# 안내\r\n가\r\n\r\n 나 ').join()).toBe('가,나')
 })
 
-test('다음 할 일에서 기한을 뽑는다', async () => {
+test('다음 할 일에서 오늘 것만 뽑는다', async () => {
   const md = `# 현황
 ## 현재 상태
 - 12/15 이건 아님
@@ -61,9 +61,9 @@ test('다음 할 일에서 기한을 뽑는다', async () => {
   expect(tasks.length).toBe(7)
   const b = compose(tasks, NOW)
   expect(b.date).toBe('2026-12-15')
-  expect(b.title).toBe('12/15(화) 오늘 챙길 일')
-  expect(b.lines.map(l => l.text.split(']')[0]).join()).toBe('[4일 지남,[오늘,[D-2,[D-3')
-  expect(b.footer).toBe('그 밖의 할 일 3건')
+  expect(b.title).toBe('오늘은 이거 챙겨줘!')
+  expect(b.lines.map(l => l.text).join()).toBe('자료 제출 12/15')
+  expect(compose([], NOW).title).toBe('오늘까지인 일은 없어!')
 })
 
 /** 엔진 대역: 경비견의 질문에 answer로 답한다(undefined면 창을 닫은 것). */

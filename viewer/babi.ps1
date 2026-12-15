@@ -312,7 +312,7 @@ function Close-Brief {
   if ($script:briefWin) { $w = $script:briefWin; $script:briefWin = $null; $w.Close() }
 }
 
-function Add-BriefLine($panel, [string]$text, [double]$size, [string]$color, [bool]$bold) {
+function Add-BriefLine($panel, [string]$text, [double]$size, [string]$color, [bool]$bold, [double]$gap) {
   $t = New-Object Windows.Controls.TextBlock
   $t.Text = $text
   $t.FontFamily = 'Malgun Gothic'
@@ -320,8 +320,56 @@ function Add-BriefLine($panel, [string]$text, [double]$size, [string]$color, [bo
   $t.Foreground = $conv.ConvertFrom($color)
   if ($bold) { $t.FontWeight = 'Bold' }
   $t.TextWrapping = 'Wrap'
-  $t.Margin = New-Object Windows.Thickness(0, 0, 0, 6)
+  $t.Margin = New-Object Windows.Thickness(0, $gap, 0, 0)
   [void]$panel.Children.Add($t)
+}
+
+# The tail of the speech bubble: a white wedge that covers the card's border,
+# with only its two slanted sides drawn. $dir 1 points down, -1 points up.
+function New-Tail([int]$dir) {
+  $c = New-Object Windows.Controls.Canvas
+  $c.Width = 22
+  $c.Height = 16
+  $c.HorizontalAlignment = 'Left'
+  $y0 = 0; $y1 = 15
+  if ($dir -lt 0) { $y0 = 16; $y1 = 1 }
+  $fill = New-Object Windows.Shapes.Polygon
+  $side = New-Object Windows.Shapes.Polyline
+  foreach ($pt in @(@(1, $y0), @(13, $y1), @(21, $y0))) {
+    $fill.Points.Add((New-Object Windows.Point($pt[0], $pt[1])))
+    $side.Points.Add((New-Object Windows.Point($pt[0], $pt[1])))
+  }
+  $fill.Fill = [Windows.Media.Brushes]::White
+  $side.Stroke = $conv.ConvertFrom('#2a1709')
+  $side.StrokeThickness = 3
+  $side.StrokeLineJoin = 'Round'
+  [void]$c.Children.Add($fill)
+  [void]$c.Children.Add($side)
+  return $c
+}
+
+# Keep the bubble on the dog: tail tip at its head, or above the small
+# "check this" bubble while that one is showing.
+function Move-Brief {
+  $w = $script:briefWin
+  if (-not $w) { return }
+  $m = 1.0
+  $src = [Windows.PresentationSource]::FromVisual($win)
+  if ($src) { $m = $src.CompositionTarget.TransformToDevice.M11 }
+  $headX = $win.Left + 26 * $script:S
+  $headY = $win.Top + 15 * $script:S
+  if ($bubble.Visibility -eq 'Visible') { $headY = $win.Top }
+  $pt = New-Object Drawing.Point([int]($headX * $m), [int](($win.Top + $win.Height / 2) * $m))
+  $wa = [System.Windows.Forms.Screen]::FromPoint($pt).WorkingArea
+  $x = [Math]::Max($wa.Left / $m + 4, [Math]::Min($headX - $w.ActualWidth / 2, $wa.Right / $m - $w.ActualWidth - 4))
+  $above = ($headY - $w.ActualHeight) -ge ($wa.Top / $m)
+  $script:tailDown.Visibility = if ($above) { 'Visible' } else { 'Collapsed' }
+  $script:tailUp.Visibility = if ($above) { 'Collapsed' } else { 'Visible' }
+  $tx = [Math]::Max(14, [Math]::Min($headX - $x - 13, $w.ActualWidth - 36))
+  $script:tailDown.Margin = New-Object Windows.Thickness($tx, -3, 0, 0)
+  $script:tailUp.Margin = New-Object Windows.Thickness($tx, 0, 0, -3)
+  $w.Left = $x
+  $w.Top = if ($above) { $headY - $w.ActualHeight } else { $win.Top + $win.Height }
 }
 
 function Show-Brief {
@@ -337,40 +385,35 @@ function Show-Brief {
   $w.ResizeMode = 'NoResize'
   $w.Topmost = $true
   $w.Title = 'Yang Babi briefing'
-  $w.Width = 440
-  $w.SizeToContent = 'Height'
+  $w.SizeToContent = 'WidthAndHeight'
+  $w.ToolTip = $L.briefClose
+  $k = [Math]::Max(0.8, [Math]::Min(1.3, $script:S / 5.0))
   $card = New-Object Windows.Controls.Border
   $card.Background = [Windows.Media.Brushes]::White
   $card.BorderBrush = $conv.ConvertFrom('#2a1709')
   $card.BorderThickness = New-Object Windows.Thickness(3)
-  $card.CornerRadius = New-Object Windows.CornerRadius(10)
-  $card.Padding = New-Object Windows.Thickness(16, 12, 16, 8)
+  $card.CornerRadius = New-Object Windows.CornerRadius(14)
+  $card.Padding = New-Object Windows.Thickness(16, 9, 16, 12)
+  $card.MaxWidth = 320 * $k
   $panel = New-Object Windows.Controls.StackPanel
   $card.Child = $panel
-  $w.Content = $card
-  Add-BriefLine $panel ([string]$b.title) 16 '#2a1709' $true
-  $colors = @{ late = '#b3261e'; today = '#b3261e'; soon = '#2a1709'; info = '#5e3416' }
+  Add-BriefLine $panel ([string]$b.title) (18 * $k) '#2a1709' $true 0
   foreach ($line in $b.lines) {
-    $kind = [string]$line.kind
-    Add-BriefLine $panel ([string]$line.text) 13 $colors[$kind] ($kind -eq 'today')
+    Add-BriefLine $panel ([string]$line.folder) (12 * $k) '#8a5a2b' $true 8
+    Add-BriefLine $panel ([string]$line.text) (14 * $k) '#2a1709' $false 1
   }
-  $foot = @([string]$b.footer, $L.briefClose) | Where-Object { $_ }
-  Add-BriefLine $panel ($foot -join '  |  ') 11 '#5e3416' $false
+  $script:tailUp = New-Tail -1
+  $script:tailDown = New-Tail 1
+  [Windows.Controls.Panel]::SetZIndex($script:tailUp, 1)
+  $stack = New-Object Windows.Controls.StackPanel
+  foreach ($part in @($script:tailUp, $card, $script:tailDown)) { [void]$stack.Children.Add($part) }
+  $script:tailUp.Visibility = 'Collapsed'
+  $w.Content = $stack
   $w.Add_MouseLeftButtonUp({ Close-Brief })
   $script:briefWin = $w
   $w.Show()
   $w.UpdateLayout()
-  # above the pet, inside the screen the pet is on
-  $m = 1.0
-  $src = [Windows.PresentationSource]::FromVisual($win)
-  if ($src) { $m = $src.CompositionTarget.TransformToDevice.M11 }
-  $pt = New-Object Drawing.Point([int](($win.Left + $win.Width / 2) * $m), [int](($win.Top + $win.Height / 2) * $m))
-  $wa = [System.Windows.Forms.Screen]::FromPoint($pt).WorkingArea
-  $x = $win.Left + $win.Width - $w.Width
-  $y = $win.Top - $w.ActualHeight - 4
-  if ($y -lt $wa.Top / $m) { $y = $win.Top; $x = $win.Left - $w.Width - 4 }
-  $w.Left = [Math]::Max($wa.Left / $m, [Math]::Min($x, $wa.Right / $m - $w.Width))
-  $w.Top = [Math]::Max($wa.Top / $m, [Math]::Min($y, $wa.Bottom / $m - $w.ActualHeight))
+  Move-Brief
   $script:briefSeen = [double]$b.at
 }
 
@@ -491,7 +534,8 @@ $win.Add_MouseRightButtonUp({
 
 $poll = New-Object Windows.Threading.DispatcherTimer
 $poll.Interval = [TimeSpan]::FromMilliseconds(500)
-$poll.Add_Tick({ Update-View; Update-Brief })
+$poll.Add_Tick({ Update-View; Update-Brief; Move-Brief })
+$win.Add_LocationChanged({ Move-Brief })
 
 $anim = New-Object Windows.Threading.DispatcherTimer
 $anim.Interval = [TimeSpan]::FromMilliseconds(50)
